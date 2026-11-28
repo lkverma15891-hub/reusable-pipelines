@@ -25,8 +25,15 @@ pipeline:
     - stage:
         name: Orchestrate Build and Verify
         identifier: orchestrate_build_and_verify
-        type: Custom
+        type: CI
         spec:
+          cloneCodebase: false
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
           execution:
             steps:
               - step:
