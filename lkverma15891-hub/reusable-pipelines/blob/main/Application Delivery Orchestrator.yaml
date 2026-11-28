@@ -1,44 +1,96 @@
 pipeline:
-  name: orc
+  name: Application Delivery Orchestrator
   identifier: orc
+  description: Orchestrates SpringBoot Build and Verify via API and status polling without built-in pipeline chaining.
   projectIdentifier: Demo_project
   orgIdentifier: default
-  tags: {}
-  properties:
-    ci:
-      codebase:
-        connectorRef: Demo_code
-        repoName: reusable-pipelines
-        build: <+input>
+  tags:
+    ai_generated: ""
+    managed-by: pipeline-orchestrator
+  variables:
+    - name: app_branch
+      type: String
+      description: Application branch received from entry pipeline.
+      required: true
+      value: <+input>
+    - name: run_build_verify
+      type: String
+      description: Run application build and verification.
+      value: <+input>.default(true)
+    - name: run_package_publish
+      type: String
+      description: Run package and publish.
+      value: <+input>.default(false)
   stages:
     - stage:
-        name: master
-        identifier: master
-        description: ""
-        type: CI
+        name: Orchestrate Build and Verify
+        identifier: orchestrate_build_and_verify
+        type: Custom
         spec:
-          cloneCodebase: true
-          caching:
-            enabled: true
-            override: true
-          buildIntelligence:
-            enabled: true
-          platform:
-            os: Linux
-            arch: Amd64
-          runtime:
-            type: Cloud
-            spec: {}
           execution:
             steps:
               - step:
-                  type: GitClone
-                  name: GitClone_1
-                  identifier: GitClone_1
+                  type: Run
+                  name: Trigger and Poll Build_Verify
+                  identifier: trigger_and_poll_build_verify
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.run_build_verify> == "true"
                   spec:
-                    connectorRef: Demo_code
-                    repoName: reusable-pipelines
-                    build:
-                      type: branch
-                      spec:
-                        branch: main
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+
+                      ACCOUNT_ID="lA3BWJEsQnSQvFkODhVy0g"
+                      ORG_ID="default"
+                      PROJECT_ID="Demo_project"
+                      TARGET_PIPELINE_ID="Build_Verify"
+                      APP_BRANCH="<+pipeline.variables.app_branch>"
+                      API_KEY="<+secrets.getValue(\"Git_Secert\")>"
+
+                      EXEC_URL="https://app.harness.io/gateway/pipeline/api/pipeline/execute/${TARGET_PIPELINE_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      START_RESP=$(curl -sS -f -X POST "$EXEC_URL" \
+                        -H "x-api-key: ${API_KEY}" \
+                        -H "Content-Type: application/yaml" \
+                        -d "pipeline:
+                        variables:
+                          - name: app_branch
+                            value: ${APP_BRANCH}
+                        properties:
+                          ci:
+                            codebase:
+                              build:
+                                type: branch
+                                spec:
+                                  branch: ${APP_BRANCH}")
+
+                      EXEC_ID=$(echo "$START_RESP" | jq -r '.data.planExecutionId // empty')
+                      if [ -z "$EXEC_ID" ]; then
+                        echo "Failed to start Build_Verify: $START_RESP"
+                        exit 1
+                      fi
+                      echo "Started Build_Verify. Execution ID: $EXEC_ID"
+
+                      STATUS_URL="https://app.harness.io/gateway/pipeline/api/pipelines/execution/v2/${EXEC_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      while true; do
+                        STATUS_RESP=$(curl -sS -f -X GET "$STATUS_URL" \
+                          -H "x-api-key: ${API_KEY}")
+                        CURR_STATUS=$(echo "$STATUS_RESP" | jq -r '.data.planExecution.status // .data.status // "UNKNOWN"')
+                        echo "Build_Verify status: $CURR_STATUS"
+
+                        case "$CURR_STATUS" in
+                          SUCCESS)
+                            echo "Build_Verify passed."
+                            exit 0
+                            ;;
+                          FAILED|ABORTED|EXPIRED|ERROR)
+                            echo "Build_Verify failed with status: $CURR_STATUS"
+                            exit 1
+                            ;;
+                          *)
+                            sleep 15
+                            ;;
+                        esac
+                      done
