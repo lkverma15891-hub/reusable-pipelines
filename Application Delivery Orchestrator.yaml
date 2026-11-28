@@ -1,7 +1,7 @@
 pipeline:
   name: Application Delivery Orchestrator
   identifier: app_delivery_orchestrator
-  description: Central orchestrator that runs application build verification and package publish, with later release stages commented out for now.
+  description: Central orchestrator that runs application build verification and package publish via API polling.
   projectIdentifier: Demo_project
   orgIdentifier: default
   tags:
@@ -23,88 +23,125 @@ pipeline:
       value: <+input>.default(true)
   stages:
     - stage:
-        name: Build and Verify
-        identifier: build_and_verify
-        description: Calls the Build_Verify pipeline for the given branch.
-        type: Pipeline
-        when:
-          pipelineStatus: Success
-          condition: <+pipeline.variables.run_build_verify> == "true"
+        name: Orchestrate Build and Publish
+        identifier: orchestrate_build_and_publish
+        type: Custom
         spec:
-          org: <+org.identifier>
-          project: <+project.identifier>
-          pipeline: Build_Verify
-          inputs:
-            identifier: Build_Verify
-            properties:
-              ci:
-                codebase:
-                  build:
-                    type: branch
-                    spec:
-                      branch: <+pipeline.variables.app_branch>
-          outputs: []
-    - stage:
-        name: Package and Publish
-        identifier: package_and_publish
-        description: Calls the package and publish pipeline for the given branch.
-        type: Pipeline
-        when:
-          pipelineStatus: Success
-          condition: <+pipeline.variables.run_package_publish> == "true"
-        spec:
-          org: <+org.identifier>
-          project: <+project.identifier>
-          pipeline: cicd_app_package_and_publish
-          inputs:
-            identifier: cicd_app_package_and_publish
-            properties:
-              ci:
-                codebase:
-                  build:
-                    type: branch
-                    spec:
-                      branch: <+pipeline.variables.app_branch>
-          outputs: []
-    # - stage:
-    #     name: Containerize
-    #     identifier: containerize
-    #     type: Pipeline
-    #     when:
-    #       pipelineStatus: Success
-    #       condition: <+pipeline.variables.run_containerize> == "true"
-    #     spec:
-    #       org: <+org.identifier>
-    #       project: <+project.identifier>
-    #       pipeline: App-containerize
-    #       inputs:
-    #         identifier: App-containerize
-    #       outputs: []
-    # - stage:
-    #     name: Release Tag
-    #     identifier: release_tag
-    #     type: Pipeline
-    #     when:
-    #       pipelineStatus: Success
-    #       condition: <+pipeline.variables.run_release_tag> == "true"
-    #     spec:
-    #       org: <+org.identifier>
-    #       project: <+project.identifier>
-    #       pipeline: cicd_app_release_tag
-    #       inputs:
-    #         identifier: cicd_app_release_tag
-    #       outputs: []
-    # - stage:
-    #     name: Release Promotion
-    #     identifier: release_promotion
-    #     type: Pipeline
-    #     when:
-    #       pipelineStatus: Success
-    #       condition: <+pipeline.variables.run_release_promotion> == "true" && <+pipeline.variables.run_release_tag> == "true"
-    #     spec:
-    #       org: <+org.identifier>
-    #       project: <+project.identifier>
-    #       pipeline: cicd_release_promotion_trigger
-    #       inputs:
-    #         identifier: cicd_release_promotion_trigger
-    #       outputs: []
+          execution:
+            steps:
+              - step:
+                  type: Run
+                  name: Run Build_Verify via API
+                  identifier: run_build_verify_api
+                  when:
+                    pipelineStatus: Success
+                    condition: <+pipeline.variables.run_build_verify> == "true"
+                  spec:
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+
+                      ACCOUNT_ID="lA3BWJEsQnSQvFkODhVy0g"
+                      ORG_ID="default"
+                      PROJECT_ID="Demo_project"
+                      TARGET_PIPELINE_ID="Build_Verify"
+                      APP_BRANCH="<+pipeline.variables.app_branch>"
+                      API_KEY="<+secrets.getValue(\"Git_Secert\")>"
+
+                      EXEC_URL="https://app.harness.io/gateway/pipeline/api/pipeline/execute/${TARGET_PIPELINE_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      START_RESP=$(curl -sS -f -X POST "$EXEC_URL" \
+                        -H "x-api-key: ${API_KEY}" \
+                        -H "Content-Type: application/yaml" \
+                        -d "pipeline:
+                        variables:
+                          - name: app_branch
+                            value: ${APP_BRANCH}")
+
+                      EXEC_ID=$(echo "$START_RESP" | jq -r '.data.planExecutionId // empty')
+                      if [ -z "$EXEC_ID" ]; then
+                        echo "Failed to get planExecutionId: $START_RESP"
+                        exit 1
+                      fi
+                      echo "Triggered Build_Verify. Execution ID: $EXEC_ID"
+
+                      STATUS_URL="https://app.harness.io/gateway/pipeline/api/pipelines/execution/v2/${EXEC_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      while true; do
+                        STATUS_RESP=$(curl -sS -f -X GET "$STATUS_URL" \
+                          -H "x-api-key: ${API_KEY}")
+                        CURR_STATUS=$(echo "$STATUS_RESP" | jq -r '.data.planExecution.status // .data.status // "UNKNOWN"')
+                        echo "Build_Verify status: $CURR_STATUS"
+
+                        case "$CURR_STATUS" in
+                          SUCCESS)
+                            echo "Build_Verify completed successfully."
+                            exit 0
+                            ;;
+                          FAILED|ABORTED|EXPIRED|ERROR)
+                            echo "Build_Verify failed with status: $CURR_STATUS"
+                            exit 1
+                            ;;
+                          *)
+                            sleep 15
+                            ;;
+                        esac
+                      done
+              - step:
+                  type: Run
+                  name: Run cicd_app_package_and_publish via API
+                  identifier: run_package_publish_api
+                  when:
+                    pipelineStatus: Success
+                    condition: <+pipeline.variables.run_package_publish> == "true"
+                  spec:
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+
+                      ACCOUNT_ID="lA3BWJEsQnSQvFkODhVy0g"
+                      ORG_ID="default"
+                      PROJECT_ID="Demo_project"
+                      TARGET_PIPELINE_ID="cicd_app_package_and_publish"
+                      APP_BRANCH="<+pipeline.variables.app_branch>"
+                      API_KEY="<+secrets.getValue(\"Git_Secert\")>"
+
+                      EXEC_URL="https://app.harness.io/gateway/pipeline/api/pipeline/execute/${TARGET_PIPELINE_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      START_RESP=$(curl -sS -f -X POST "$EXEC_URL" \
+                        -H "x-api-key: ${API_KEY}" \
+                        -H "Content-Type: application/yaml" \
+                        -d "pipeline:
+                        variables:
+                          - name: app_branch
+                            value: ${APP_BRANCH}")
+
+                      EXEC_ID=$(echo "$START_RESP" | jq -r '.data.planExecutionId // empty')
+                      if [ -z "$EXEC_ID" ]; then
+                        echo "Failed to get planExecutionId: $START_RESP"
+                        exit 1
+                      fi
+                      echo "Triggered cicd_app_package_and_publish. Execution ID: $EXEC_ID"
+
+                      STATUS_URL="https://app.harness.io/gateway/pipeline/api/pipelines/execution/v2/${EXEC_ID}?accountIdentifier=${ACCOUNT_ID}&orgIdentifier=${ORG_ID}&projectIdentifier=${PROJECT_ID}"
+
+                      while true; do
+                        STATUS_RESP=$(curl -sS -f -X GET "$STATUS_URL" \
+                          -H "x-api-key: ${API_KEY}")
+                        CURR_STATUS=$(echo "$STATUS_RESP" | jq -r '.data.planExecution.status // .data.status // "UNKNOWN"')
+                        echo "cicd_app_package_and_publish status: $CURR_STATUS"
+
+                        case "$CURR_STATUS" in
+                          SUCCESS)
+                            echo "cicd_app_package_and_publish completed successfully."
+                            exit 0
+                            ;;
+                          FAILED|ABORTED|EXPIRED|ERROR)
+                            echo "cicd_app_package_and_publish failed with status: $CURR_STATUS"
+                            exit 1
+                            ;;
+                          *)
+                            sleep 15
+                            ;;
+                        esac
+                      done
