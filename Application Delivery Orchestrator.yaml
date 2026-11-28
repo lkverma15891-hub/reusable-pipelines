@@ -1,73 +1,56 @@
 pipeline:
   name: Application Delivery Orchestrator
   identifier: app_delivery_orchestrator
-  description: >-
-    Central orchestrator for application build, package,
-    containerize, release tagging and release promotion.
-
-  projectIdentifier: <+project.identifier>
-  orgIdentifier: <+org.identifier>
-
+  description: Central orchestrator that runs application build verification and package publish, with later release stages commented out for now.
+  projectIdentifier: Demo_project
+  orgIdentifier: default
   tags:
+    ai_generated: ""
     managed-by: pipeline-orchestrator
-
   variables:
     - name: app_branch
       type: String
       description: Application branch received from entry pipeline.
+      required: true
       value: <+input>
-
     - name: run_build_verify
       type: String
       description: Run application build and verification.
       value: <+input>.default(true)
-
     - name: run_package_publish
       type: String
       description: Run package and publish.
       value: <+input>.default(true)
-
-    - name: run_containerize
-      type: String
-      description: Run containerization.
-      value: <+input>.default(true)
-
-    - name: run_release_tag
-      type: String
-      description: Run release tagging after approval.
-      value: <+input>.default(false)
-
-    - name: run_release_promotion
-      type: String
-      description: Run GitOps release promotion.
-      value: <+input>.default(false)
-
   stages:
     - stage:
         name: Build and Verify
         identifier: build_and_verify
+        description: Calls the Build_Verify pipeline for the given branch.
         type: Pipeline
         when:
-          stageStatus: Success
+          pipelineStatus: Success
           condition: <+pipeline.variables.run_build_verify> == "true"
         spec:
           org: <+org.identifier>
           project: <+project.identifier>
-          pipeline: harness_app_build_verify_v2
+          pipeline: Build_Verify
           inputs:
-            identifier: harness_app_build_verify_v2
-            variables:
-              - name: branch
-                type: String
-                value: <+pipeline.variables.app_branch>
+            identifier: Build_Verify
+            properties:
+              ci:
+                codebase:
+                  build:
+                    type: branch
+                    spec:
+                      branch: <+pipeline.variables.app_branch>
           outputs: []
-
     - stage:
         name: Package and Publish
         identifier: package_and_publish
+        description: Calls the package and publish pipeline for the given branch.
         type: Pipeline
         when:
-          stageStatus: Success
+          pipelineStatus: Success
           condition: <+pipeline.variables.run_package_publish> == "true"
         spec:
           org: <+org.identifier>
@@ -75,50 +58,53 @@ pipeline:
           pipeline: cicd_app_package_and_publish
           inputs:
             identifier: cicd_app_package_and_publish
+            properties:
+              ci:
+                codebase:
+                  build:
+                    type: branch
+                    spec:
+                      branch: <+pipeline.variables.app_branch>
           outputs: []
-
-    - stage:
-        name: Containerize
-        identifier: containerize
-        type: Pipeline
-        when:
-          stageStatus: Success
-          condition: <+pipeline.variables.run_containerize> == "true"
-        spec:
-          org: <+org.identifier>
-          project: <+project.identifier>
-          pipeline: App-containerize
-          inputs:
-            identifier: App-containerize
-          outputs: []
-
-    - stage:
-        name: Release Tag
-        identifier: release_tag
-        type: Pipeline
-        when:
-          stageStatus: Success
-          condition: <+pipeline.variables.run_release_tag> == "true"
-        spec:
-          org: <+org.identifier>
-          project: <+project.identifier>
-          pipeline: cicd_app_release_tag
-          inputs:
-            identifier: cicd_app_release_tag
-          outputs: []
-
-    - stage:
-        name: Release Promotion
-        identifier: release_promotion
-        type: Pipeline
-        when:
-          stageStatus: Success
-          condition: <+pipeline.variables.run_release_promotion> == "true" && <+pipeline.variables.run_release_tag> == "true"
-        spec:
-          org: <+org.identifier>
-          project: <+project.identifier>
-          pipeline: cicd_release_promotion_trigger
-          inputs:
-            identifier: cicd_release_promotion_trigger
-          outputs: []
- 
+    # - stage:
+    #     name: Containerize
+    #     identifier: containerize
+    #     type: Pipeline
+    #     when:
+    #       pipelineStatus: Success
+    #       condition: <+pipeline.variables.run_containerize> == "true"
+    #     spec:
+    #       org: <+org.identifier>
+    #       project: <+project.identifier>
+    #       pipeline: App-containerize
+    #       inputs:
+    #         identifier: App-containerize
+    #       outputs: []
+    # - stage:
+    #     name: Release Tag
+    #     identifier: release_tag
+    #     type: Pipeline
+    #     when:
+    #       pipelineStatus: Success
+    #       condition: <+pipeline.variables.run_release_tag> == "true"
+    #     spec:
+    #       org: <+org.identifier>
+    #       project: <+project.identifier>
+    #       pipeline: cicd_app_release_tag
+    #       inputs:
+    #         identifier: cicd_app_release_tag
+    #       outputs: []
+    # - stage:
+    #     name: Release Promotion
+    #     identifier: release_promotion
+    #     type: Pipeline
+    #     when:
+    #       pipelineStatus: Success
+    #       condition: <+pipeline.variables.run_release_promotion> == "true" && <+pipeline.variables.run_release_tag> == "true"
+    #     spec:
+    #       org: <+org.identifier>
+    #       project: <+project.identifier>
+    #       pipeline: cicd_release_promotion_trigger
+    #       inputs:
+    #         identifier: cicd_release_promotion_trigger
+    #       outputs: []
